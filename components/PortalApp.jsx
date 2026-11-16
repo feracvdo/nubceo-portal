@@ -9,6 +9,7 @@ import PanelAutoimp from "../lib/autoimp/PanelAutoimp";
 import useMarcas, { MarcaPunto, COLORES } from "../lib/marcas/useMarcas";
 import AyudaMemoria from "../lib/memoria/AyudaMemoria";
 import ChatBot from "../lib/chat/ChatBot";
+import { copiarAlPortapapeles } from "../lib/copiar";
 
 // ─── Tokens de marca Nubceo (tema C — Soft, portal de usuario) ───
 const T = {
@@ -181,6 +182,51 @@ function detectarAlertas(rv) {
     a.push({ nivel: "alta", txt: "Migración de PDV/ERP prevista: replantear cronograma ahora." + (rv.f3detalle ? " Detalle: " + rv.f3detalle : "") });
   }
   return a;
+}
+
+// Botón "Copiar": recibe el texto (o una función que lo arma en el momento) y opcionalmente
+// HTML para copiar con formato. Muestra "Copiado ✓" un par de segundos.
+function BtnCopiar({ texto, html, label = "Copiar", variant = "ghost", size = "sm", style }) {
+  const [estado, setEstado] = useState(""); // "" | "ok" | "error"
+  const copiar = async () => {
+    const t = typeof texto === "function" ? texto() : texto;
+    const h = typeof html === "function" ? html() : html;
+    const ok = await copiarAlPortapapeles({ texto: t, html: h });
+    setEstado(ok ? "ok" : "error");
+    setTimeout(() => setEstado(""), 2000);
+  };
+  return (
+    <Btn variant={variant} size={size} onClick={copiar} style={style}>
+      {estado === "ok" ? "Copiado ✓" : estado === "error" ? "No se pudo copiar" : "📋 " + label}
+    </Btn>
+  );
+}
+
+// Texto plano del relevamiento (preguntas y respuestas + involucrados + casos borde),
+// para pegar en un mail, un ticket o un doc.
+function relevamientoComoTexto({ nombreCliente, relevamiento, enviado, involucrados, alertas }) {
+  const rv = relevamiento || {};
+  const lineas = ["Relevamiento — " + (nombreCliente || "Cliente")];
+  if (enviado) lineas.push("Enviado: " + fmtDate(enviado));
+  lineas.push("");
+  RV_PREGUNTAS.filter((q) => q.id && fmtRespuesta(q, rv)).forEach((q) => {
+    lineas.push(q.lbl);
+    lineas.push("→ " + fmtRespuesta(q, rv));
+    lineas.push("");
+  });
+  if ((involucrados || []).length) {
+    lineas.push("Involucrados:");
+    involucrados.forEach((p) => {
+      const rol = p.rol === "sponsor" ? " [Sponsor]" : p.rol === "key_user" ? " [Key user]" : "";
+      lineas.push("- " + p.nombre + (p.cargo ? " · " + p.cargo : "") + rol + (p.email ? " · " + p.email : "") + (p.telefono ? " · " + p.telefono : ""));
+    });
+    lineas.push("");
+  }
+  if ((alertas || []).length) {
+    lineas.push("Casos borde detectados:");
+    alertas.forEach((a) => lineas.push("- [" + (a.nivel === "alta" ? "Alta" : "Media") + "] " + a.txt));
+  }
+  return lineas.join("\n").trim();
 }
 
 function fmtRespuesta(q, rv) {
@@ -813,6 +859,7 @@ function MermaidView({ code }) {
 // que sale precargada de los involucrados del relevamiento.
 function Agendador({ session, tipo, nota, invitadosDefault = [], onDone }) {
   const [slots, setSlots] = useState(null);
+  const [horario, setHorario] = useState(null); // { inicio: "09:00", fin: "18:00" } de la persona
   const [err, setErr] = useState("");
   const [agendando, setAgendando] = useState(false);
   const [elegido, setElegido] = useState(null); // slot elegido, pendiente de confirmar invitados
@@ -825,6 +872,7 @@ function Agendador({ session, tipo, nota, invitadosDefault = [], onDone }) {
       try {
         const r = await api("getSlots", { sessionCode: session.code, code: session.code, tipo });
         setSlots(r.slots);
+        setHorario(r.horario || null);
       } catch (e) { setErr(e.message); }
     })();
   }, [session.code, tipo]);
@@ -898,7 +946,7 @@ function Agendador({ session, tipo, nota, invitadosDefault = [], onDone }) {
   return (
     <div>
       {nota && <div style={{ fontSize: 13, color: T.n600, marginBottom: 10, lineHeight: 1.5 }}>{nota}</div>}
-      <div style={{ fontSize: 12.5, color: T.n600, marginBottom: 10 }}>Horarios en hora de Argentina, de lunes a viernes de 9 a 18. Cada reunión se crea con su link de Google Meet.</div>
+      <div style={{ fontSize: 12.5, color: T.n600, marginBottom: 10 }}>Horarios en hora de Argentina, de lunes a viernes{horario ? " de " + horario.inicio + " a " + horario.fin : ""}. Cada reunión se crea con su link de Google Meet.</div>
       <div style={{ display: "grid", gap: 10 }}>
         {Object.entries(porDia).map(([dia, ss]) => (
           <div key={dia}>
@@ -4448,6 +4496,8 @@ function AdminPortal({ session, onLogout }) {
   const [newFechaIngreso, setNewFechaIngreso] = useState(""); // fecha de trato ganado / ingreso
   const [miNombre, setMiNombre] = useState("");
   const [miRedmineKey, setMiRedmineKey] = useState("");
+  const [miHoraInicio, setMiHoraInicio] = useState(9);
+  const [miHoraFin, setMiHoraFin] = useState(18);
   const [tableroFull, setTableroFull] = useState(false);
   const [panelCliente, setPanelCliente] = useState(null); // código del cliente en el panel lateral del tablero
   const [panelData, setPanelData] = useState(null);
@@ -4563,7 +4613,12 @@ function AdminPortal({ session, onLogout }) {
   useEffect(() => {
     if (!session.teamId) return;
     (async () => {
-      try { const r = await api("getMyProfile", { sessionCode: sc }); setMiRedmineKey(r.perfil?.redmine_api_key || ""); } catch (e) { /* opcional */ }
+      try {
+        const r = await api("getMyProfile", { sessionCode: sc });
+        setMiRedmineKey(r.perfil?.redmine_api_key || "");
+        if (Number.isInteger(r.perfil?.hora_inicio)) setMiHoraInicio(r.perfil.hora_inicio);
+        if (Number.isInteger(r.perfil?.hora_fin)) setMiHoraFin(r.perfil.hora_fin);
+      } catch (e) { /* opcional */ }
     })();
   }, [sc, session.teamId]);
 
@@ -5295,6 +5350,7 @@ function AdminPortal({ session, onLogout }) {
                     <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                       <Badge tone="green">Enviado {fmtDate(selData.relevamientoEnviado)}</Badge>
                       <span onClick={reabrirRelevamiento} style={{ fontSize: 12, fontWeight: 600, color: T.primary, cursor: "pointer" }}>🔓 Reabrir para que lo edite el cliente</span>
+                      <BtnCopiar label="Copiar relevamiento" texto={() => relevamientoComoTexto({ nombreCliente: selMeta?.name, relevamiento: selData.relevamiento, enviado: selData.relevamientoEnviado, involucrados: selData.involucrados, alertas })} />
                     </div>
                     <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
                       {RV_PREGUNTAS.filter((q) => q.id && fmtRespuesta(q, selData.relevamiento)).map((q) => (
@@ -5323,7 +5379,10 @@ function AdminPortal({ session, onLogout }) {
           {selData.diagrama && (
             <Card style={{ marginTop: 16 }}>
               <h3 style={{ fontSize: 15, fontWeight: 600, color: T.n900, margin: "0 0 4px" }}>Diagrama del proceso del cliente</h3>
-              <p style={{ fontSize: 12.5, color: T.n400, margin: "0 0 10px" }}>Generado automáticamente al enviar el relevamiento — insumo para el workshop de Fase 3.</p>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 0 10px" }}>
+                <p style={{ fontSize: 12.5, color: T.n400, margin: 0 }}>Generado automáticamente al enviar el relevamiento — insumo para el workshop de Fase 3.</p>
+                <BtnCopiar label="Copiar código del diagrama" texto={selData.diagrama} />
+              </div>
               <MermaidView code={selData.diagrama} />
             </Card>
           )}
@@ -6160,10 +6219,29 @@ function AdminPortal({ session, onLogout }) {
                     </div>
 
                     <div style={{ padding: "10px 14px", borderRadius: 10, border: "1px solid " + T.n200 }}>
+                      <Label>🕘 Mi horario de agenda</Label>
+                      <div style={{ fontSize: 11.5, color: T.n400, marginBottom: 8 }}>
+                        Desde qué hora y hasta qué hora (hora de Argentina, lunes a viernes) tus clientes pueden agendar reuniones con vos. Las reuniones duran 1 hora, así que el último turno es una hora antes del fin.
+                      </div>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 13, color: T.n600 }}>De</span>
+                        <select value={miHoraInicio} onChange={(e) => setMiHoraInicio(Number(e.target.value))} style={{ height: 36, borderRadius: 6, border: "1px solid " + T.n200, padding: "0 8px", fontSize: 13, fontFamily: "inherit", color: T.n800, background: "#fff" }}>
+                          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+                        </select>
+                        <span style={{ fontSize: 13, color: T.n600 }}>a</span>
+                        <select value={miHoraFin} onChange={(e) => setMiHoraFin(Number(e.target.value))} style={{ height: 36, borderRadius: 6, border: "1px solid " + T.n200, padding: "0 8px", fontSize: 13, fontFamily: "inherit", color: T.n800, background: "#fff" }}>
+                          {Array.from({ length: 24 }, (_, i) => i + 1).map((h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+                        </select>
+                        <Btn variant="secondary" size="sm" disabled={miHoraInicio >= miHoraFin} onClick={() => guardarMiPerfil({ horaInicio: miHoraInicio, horaFin: miHoraFin })}>Guardar</Btn>
+                        {miHoraInicio >= miHoraFin && <span style={{ fontSize: 12, color: T.errTx }}>La hora de inicio tiene que ser anterior a la de fin.</span>}
+                      </div>
+                    </div>
+
+                    <div style={{ padding: "10px 14px", borderRadius: 10, border: "1px solid " + T.n200 }}>
                       <Label>🗓 Mi disponibilidad semanal (opcional)</Label>
                       <div style={{ fontSize: 11.5, color: T.n400, marginBottom: 8 }}>
                         {calStatus?.conectado
-                          ? "Con tu Google Calendar conectado, no hace falta cargar nada acá: el portal ya ofrece de 10 a 17hs (lun a vie) descartando automáticamente lo que tengas ocupado en tu calendario real. Cargá esto solo si querés acotar más esos horarios (ej: solo mañanas)."
+                          ? "Con tu Google Calendar conectado, no hace falta cargar nada acá: el portal ya ofrece tu horario de agenda (" + String(miHoraInicio).padStart(2, "0") + ":00 a " + String(miHoraFin).padStart(2, "0") + ":00, lun a vie) descartando automáticamente lo que tengas ocupado en tu calendario real. Cargá esto solo si querés acotar más esos horarios (ej: solo mañanas)."
                           : "Sin el calendario conectado, esto es obligatorio: son los horarios que ven tus clientes al agendar. Conectá tu Google Calendar arriba y te ahorrás cargar esto — se genera solo."}
                       </div>
                       {disponibilidad.length > 0 && (
@@ -6298,7 +6376,12 @@ function AdminEvento({ e, onMinuta, onMeet }) {
         </div>
       )}
       {realizado && e.minuta && !editando && (
-        <div style={{ marginTop: 8, fontSize: 13, color: T.n800, whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{e.minuta}</div>
+        <>
+          <div style={{ marginTop: 8, fontSize: 13, color: T.n800, whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{e.minuta}</div>
+          <div style={{ marginTop: 6 }}>
+            <BtnCopiar label="Copiar minuta" texto={() => "Minuta — " + (EVENTO_NOMBRES[e.tipo] || e.tipo) + " · " + new Date(e.fecha).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short", timeZone: TZ_AR }) + "\n\n" + e.minuta} />
+          </div>
+        </>
       )}
       {(!realizado || editando) ? (
         <div style={{ marginTop: 10 }}>

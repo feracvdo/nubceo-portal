@@ -14,7 +14,10 @@ create table equipo (
   foto        text,                          -- data URL (base64), imagen chica
   es_superadmin boolean not null default false, -- único rol con permiso para eliminar
   redmine_api_key text,                       -- key personal de Redmine (self-service, opcional)
-  creado_at   timestamptz not null default now()
+  hora_inicio smallint not null default 9,    -- horario de agenda (hora AR): primer turno
+  hora_fin    smallint not null default 18,   -- horario de agenda (hora AR): la reunión termina a esta hora
+  creado_at   timestamptz not null default now(),
+  constraint equipo_horario_check check (hora_inicio between 0 and 23 and hora_fin between 1 and 24 and hora_inicio < hora_fin)
 );
 
 -- ── Clientes en implementación ──

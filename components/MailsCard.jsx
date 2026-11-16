@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import ModalAgregarContacto from "./ModalAgregarContacto";
+import { copiarAlPortapapeles } from "../lib/copiar";
 
 // Recibe datos del cliente por props (el detalle del cliente ya los tiene cargados):
 //   clienteId, clienteNombre, codigoAcceso, involucradosIniciales, implementador, desarrollador, lider
@@ -24,6 +25,7 @@ export default function MailsCard({
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState(null);
   const [okMsg, setOkMsg] = useState(null);
+  const [copiado, setCopiado] = useState(null); // "mail" | "asunto" | null
 
   useEffect(() => {
     if (!clienteId) { setError("Cliente no identificado"); setLoading(false); return; }
@@ -76,6 +78,29 @@ export default function MailsCard({
       setPreviewHtml(await resp.text());
     } catch (e) {
       setError("Error cargando vista previa: " + e.message);
+    }
+  };
+
+  // Copia el mail de la plantilla elegida (con formato, listo para pegar en Gmail u otro
+  // cliente de correo) o solo su asunto.
+  const handleCopiar = async (que) => {
+    try {
+      setError(null);
+      const resp = await fetch("/api/preview-mail", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plantilla, datos: datosPlantilla(), formato: "json" }),
+      });
+      if (!resp.ok) throw new Error(`Error ${resp.status}`);
+      const { subject, html } = await resp.json();
+      const ok = que === "asunto"
+        ? await copiarAlPortapapeles({ texto: subject || "" })
+        : await copiarAlPortapapeles({ html });
+      if (!ok) throw new Error("el navegador no dio permiso para usar el portapapeles");
+      setCopiado(que);
+      setTimeout(() => setCopiado(null), 2000);
+    } catch (e) {
+      setError("No se pudo copiar: " + e.message);
     }
   };
 
@@ -217,6 +242,16 @@ export default function MailsCard({
           <button onClick={handleEnviarMail} disabled={enviando || selectedContacts.length === 0}
             style={{ flex: 1, padding: 10, backgroundColor: enviando || selectedContacts.length === 0 ? "#ccc" : "#0a6bf4", color: "#fff", border: "none", borderRadius: 4, cursor: enviando || selectedContacts.length === 0 ? "not-allowed" : "pointer", fontWeight: 600, fontSize: 14 }}>
             {enviando ? "Preparando…" : "✉ Preparar en Gmail"}
+          </button>
+        </div>
+        <div style={{ display: "flex", gap: 10, marginTop: 10 }}>
+          <button onClick={() => handleCopiar("mail")}
+            style={{ flex: 1, padding: 8, backgroundColor: "#fff", border: "1px solid #c7dcfd", color: "#0a6bf4", borderRadius: 4, cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+            {copiado === "mail" ? "✓ Mail copiado" : "📋 Copiar mail"}
+          </button>
+          <button onClick={() => handleCopiar("asunto")}
+            style={{ flex: 1, padding: 8, backgroundColor: "#fff", border: "1px solid #c7dcfd", color: "#0a6bf4", borderRadius: 4, cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+            {copiado === "asunto" ? "✓ Asunto copiado" : "📋 Copiar asunto"}
           </button>
         </div>
       </div>
