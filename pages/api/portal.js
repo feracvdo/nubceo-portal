@@ -10,7 +10,7 @@ import {
 } from "../../lib/redmine";
 import { buildDiagrama } from "../../lib/diagrama";
 import * as gcal from "../../lib/googleCalendar";
-import { diasNoLaborables, esHorarioLaboral, enArgentina, instanteAR, HORA_INICIO, HORA_FIN } from "../../lib/feriados";
+import { diasNoLaborables, esHorarioLaboral, enArgentina, instanteAR, horarioDe, fmtHora } from "../../lib/feriados";
 import { generarPlantilla } from "../../lib/plantillasMail";
 import { calcularPasos, computarPasos, faseSugerida, NOMBRE_PASO, ORDEN_PASOS } from "../../lib/pasos";
 import { hitosPara, hitosAutoimpPara, calcularHitos, NOMBRE_HITO_GENERICO } from "../../lib/hitos";
@@ -43,6 +43,17 @@ async function getCalendarConnection(responsable) {
   } catch (e) {
     return null; // token revocado o vencido: se trata como "no conectado" (cae a la disponibilidad estática)
   }
+}
+
+// Horario de agenda de una persona del equipo ({ inicio, fin } en horas de Argentina).
+// Se busca por id o por nombre (los eventos guardan el nombre del responsable). Si la
+// migración v13 todavía no corrió (no existen las columnas), cae al default de 9 a 18.
+async function horarioEquipo({ id, nombre }) {
+  let q = db.from("equipo").select("hora_inicio, hora_fin");
+  q = id ? q.eq("id", id) : q.eq("nombre", nombre);
+  const { data, error } = await q.limit(1);
+  if (error) return horarioDe(null);
+  return horarioDe(data && data[0]);
 }
 
 // DEPRECATED: generarCredenciales() removida
@@ -644,14 +655,15 @@ export default async function handler(req, res) {
         try { busy = await gcal.freeBusy(conn.access_token, conn.calendarId, ventanaMin, ventanaMax); } catch (e) { busy = []; }
       }
 
+      const horario = await horarioEquipo({ id: persona.id });
       let { data: dispRows } = await db.from("disponibilidad_equipo").select("dia_semana, hora").eq("equipo_id", persona.id);
       if (!dispRows || !dispRows.length) {
         if (conn) {
           // Con el calendario conectado no hace falta cargar nada a mano: se ofrece el horario
-          // laboral de Argentina (lunes a viernes, de 9 a 18) y se descarta automáticamente
-          // todo lo que el calendario real ya tenga ocupado.
+          // de agenda de la persona (lunes a viernes, el rango que eligió en Mi perfil — por
+          // defecto de 9 a 18) y se descarta automáticamente lo que el calendario ya tenga ocupado.
           dispRows = [];
-          for (let dia = 1; dia <= 5; dia++) for (let hh = HORA_INICIO; hh < HORA_FIN; hh++) dispRows.push({ dia_semana: dia, hora: String(hh).padStart(2, "0") + ":00" });
+          for (let dia = 1; dia <= 5; dia++) for (let hh = horario.inicio; hh < horario.fin; hh++) dispRows.push({ dia_semana: dia, hora: String(hh).padStart(2, "0") + ":00" });
         } else {
           return res.status(400).json({ error: persona.nombre + " todavía no conectó su Google Calendar — puede hacerlo desde Mi perfil para que el portal ofrezca sus horarios libres automáticamente." });
         }
@@ -666,8 +678,8 @@ export default async function handler(req, res) {
         return busy.some((b) => new Date(b.start) < finReunion && new Date(b.end) > f);
       };
 
-      // Todo se calcula en hora de Argentina (el servidor corre en UTC): de 9 a 18, de lunes
-      // a viernes, sin feriados ni días no laborables.
+      // Todo se calcula en hora de Argentina (el servidor corre en UTC): dentro del horario de
+      // agenda de la persona, de lunes a viernes, sin feriados ni días no laborables.
       const anios = [...new Set([enArgentina(minDate).ymd.slice(0, 4), enArgentina(new Date(ventanaMax)).ymd.slice(0, 4)])];
       const noLaborables = await diasNoLaborables(anios);
       const slots = [];
@@ -678,7 +690,7 @@ export default async function handler(req, res) {
           if (dia_semana !== ar.dow) continue;
           const [hh, mm] = hora.split(":").map(Number);
           const f = instanteAR(ar.ymd, hh, mm || 0);
-          if (!esHorarioLaboral(f, noLaborables)) continue;
+          if (!esHorarioLaboral(f, noLaborables, 60, horario)) continue;
           if (f < minDate) continue;
           if (ocupadosSet.has(f.toISOString())) continue;
           if (ocupaCalendarioReal(f)) continue;
@@ -686,7 +698,7 @@ export default async function handler(req, res) {
         }
       }
       slots.sort((a, b) => a.fecha.localeCompare(b.fecha));
-      return res.json({ slots: slots.slice(0, 24) });
+      return res.json({ slots: slots.slice(0, 24), horario: { inicio: fmtHora(horario.inicio), fin: fmtHora(horario.fin) } });
     }
 
     if (action === "agendarEvento") {
@@ -696,7 +708,8 @@ export default async function handler(req, res) {
       {
         const f = new Date(fecha);
         const noLab = await diasNoLaborables([enArgentina(f).ymd.slice(0, 4)]);
-        if (!esHorarioLaboral(f, noLab)) return res.status(400).json({ error: "Ese horario ya no está disponible: agendamos de lunes a viernes de 9 a 18 (hora de Argentina), sin feriados. Elegí otro." });
+        const horario = await horarioEquipo({ nombre: responsable });
+        if (!esHorarioLaboral(f, noLab, 60, horario)) return res.status(400).json({ error: "Ese horario ya no está disponible: " + responsable + " agenda de lunes a viernes de " + fmtHora(horario.inicio) + " a " + fmtHora(horario.fin) + " (hora de Argentina), sin feriados. Elegí otro." });
       }
       // Invitados: si el cliente editó la lista en el paso de confirmación, se usa esa;
       // si no, cae a los involucrados cargados en el relevamiento (comportamiento anterior).
@@ -987,7 +1000,8 @@ export default async function handler(req, res) {
     if (action === "getMyProfile") {
       const { data } = await db.from("equipo").select("id, codigo, nombre, email, rol, foto, tipo_usuario, es_superadmin, redmine_api_key").eq("codigo", sc).maybeSingle();
       if (!data) return res.status(404).json({ error: "No encontrado" });
-      return res.json({ perfil: data });
+      const h = await horarioEquipo({ id: data.id });
+      return res.json({ perfil: { ...data, hora_inicio: h.inicio, hora_fin: h.fin } });
     }
 
     if (action === "calendarStatus") {
@@ -1227,7 +1241,22 @@ export default async function handler(req, res) {
       if (req.body.foto !== undefined) upd.foto = req.body.foto || null;
       if (req.body.nombre !== undefined && (req.body.nombre || "").trim()) upd.nombre = req.body.nombre.trim();
       if (req.body.redmineApiKey !== undefined) upd.redmine_api_key = (req.body.redmineApiKey || "").trim() || null;
-      if (Object.keys(upd).length) await db.from("equipo").update(upd).eq("id", targetId);
+      if (req.body.horaInicio !== undefined || req.body.horaFin !== undefined) {
+        // El horario de agenda es personal: cada uno edita solo el suyo.
+        if (!yo || yo.id !== targetId) return res.status(403).json({ error: "Solo podés cambiar tu propio horario de agenda." });
+        const ini = Number(req.body.horaInicio), fin = Number(req.body.horaFin);
+        if (!Number.isInteger(ini) || !Number.isInteger(fin) || ini < 0 || fin > 24 || ini >= fin) {
+          return res.status(400).json({ error: "Horario inválido: la hora de inicio tiene que ser anterior a la de fin." });
+        }
+        upd.hora_inicio = ini; upd.hora_fin = fin;
+      }
+      if (Object.keys(upd).length) {
+        const { error: errUpd } = await db.from("equipo").update(upd).eq("id", targetId);
+        if (errUpd) {
+          if (upd.hora_inicio !== undefined && /hora_(inicio|fin)/.test(errUpd.message)) return res.status(500).json({ error: "Falta correr la migración v13 en Supabase para guardar el horario de agenda." });
+          return res.status(500).json({ error: "No se pudo guardar: " + errUpd.message });
+        }
+      }
       return res.json({ ok: true });
     }
 

@@ -1,0 +1,15 @@
+# Dependencias (se regeneran con npm install)
+node_modules/
+
+# Build de Next.js
+.next/
+out/
+
+# Variables de entorno locales — tienen claves, nunca subirlas
+.env
+.env*.local
+
+# Vercel / sistema
+.vercel
+.DS_Store
+*.log

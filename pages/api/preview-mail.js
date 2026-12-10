@@ -19,6 +19,8 @@ export default async function handler(req, res) {
   }
 
   try {
+    // formato "json": devuelve también el asunto (lo usa el botón "Copiar mail").
+    if ((req.body || {}).formato === "json") return res.json({ subject: resultado.subject, html: resultado.html });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.send(resultado.html);
   } catch (e) {
