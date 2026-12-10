@@ -1109,7 +1109,10 @@ export default async function handler(req, res) {
       if (req.body.logo !== undefined) upd.logo = req.body.logo || null;
       if (req.body.goLiveEstimado !== undefined) upd.go_live_estimado = req.body.goLiveEstimado || null;
       if (Object.keys(upd).length) await db.from("clientes").update(upd).eq("id", cli.id);
-      await addHistory(cli.id, who || "Equipo", "Actualizó los datos del cliente");
+      if (Object.keys(upd).some((k) => k !== "autoimplementacion")) await addHistory(cli.id, who || "Equipo", "Actualizó los datos del cliente");
+      if (upd.autoimplementacion !== undefined && upd.autoimplementacion !== !!cli.autoimplementacion) {
+        await addHistory(cli.id, who || "Equipo", "Cambió el tipo de implementación a: " + (upd.autoimplementacion ? "Autoimplementación" : "Implementación estándar"));
+      }
       const cliAct = await getCliente(nuevoCodigo && upd.codigo ? nuevoCodigo : cli.codigo);
       const r = await assemble(cliAct);
       if (upd.codigo) r.meta.codigoNuevo = upd.codigo; // el front re-apunta la sesión al nuevo código

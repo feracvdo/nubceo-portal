@@ -4382,7 +4382,7 @@ function FichaResumen({ meta, selData, nombreVendedor }) {
   );
 }
 
-const FICHA_TABS = [["resumen", "Resumen"], ["relevamiento", "Relevamiento"], ["integracion", "Integración"], ["tickets", "Tickets"], ["reuniones", "Reuniones"], ["mails", "Mails"], ["historial", "Historial"]];
+const FICHA_TABS = [["resumen", "Resumen"], ["relevamiento", "Relevamiento"], ["contactos", "Contactos"], ["integracion", "Integración"], ["tickets", "Tickets"], ["reuniones", "Reuniones"], ["mails", "Mails"], ["historial", "Historial"]];
 
 function AdminPortal({ session, onLogout }) {
   const [toastEq, setToastEq] = useState(null);
@@ -5040,7 +5040,27 @@ function AdminPortal({ session, onLogout }) {
                   )}
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
                     <Badge tone={contratoInfo(meta.estadoContrato).tone}>📄 {contratoInfo(meta.estadoContrato).lbl}</Badge>
-                    {meta.autoimplementacion && <span style={{ fontSize: 12, fontWeight: 700, background: "#efe7ff", color: "#6d28d9", border: "1px solid #ddd0fb", borderRadius: 100, padding: "3px 10px" }}>🚀 Autoimplementación</span>}
+                    {soloLectura
+                      ? (meta.autoimplementacion && <span style={{ fontSize: 12, fontWeight: 700, background: "#efe7ff", color: "#6d28d9", border: "1px solid #ddd0fb", borderRadius: 100, padding: "3px 10px" }}>🚀 Autoimplementación</span>)
+                      : (
+                        <select
+                          aria-label="Tipo de implementación"
+                          value={meta.autoimplementacion ? "auto" : "estandar"}
+                          onChange={async (e) => {
+                            const auto = e.target.value === "auto";
+                            if (!confirm("¿Cambiar el tipo de implementación a " + (auto ? "Autoimplementación" : "Implementación estándar") + "? Cambian los hitos y los pasos que ve el cliente.")) return;
+                            try {
+                              const r = await api("setClientInfo", { sessionCode: sc, code: sel, autoimplementacion: auto, who: session.who });
+                              setSelMeta(r.meta); setSelData(r.data); cargarListado();
+                              flash("Tipo de implementación actualizado ✓", 2000);
+                            } catch (err) { flash(err.message, 0, "error"); }
+                          }}
+                          style={{ height: 30, borderRadius: 6, border: "1px solid " + (meta.autoimplementacion ? "#ddd0fb" : T.n200), background: meta.autoimplementacion ? "#efe7ff" : "#fff", padding: "0 8px", fontSize: 12.5, fontWeight: meta.autoimplementacion ? 700 : 400, fontFamily: "inherit", color: meta.autoimplementacion ? "#6d28d9" : T.n800, cursor: "pointer" }}
+                        >
+                          <option value="estandar">Implementación estándar</option>
+                          <option value="auto">🚀 Autoimplementación</option>
+                        </select>
+                      )}
                     <select
                       value={meta.estadoContrato || "sin_firmar"}
                       onChange={async (e) => {
@@ -5209,6 +5229,7 @@ function AdminPortal({ session, onLogout }) {
               <button key={id} type="button" role="tab" aria-selected={fTab === id} className="nub-tab" onClick={() => setFTab(id)}>
                 {lbl}
                 {id === "relevamiento" && alertas.length > 0 && <span className="nub-tab__n nub-tab__n--alerta">{alertas.length}</span>}
+                {id === "contactos" && (selData.involucrados || []).length > 0 && <span className="nub-tab__n">{(selData.involucrados || []).length}</span>}
                 {id === "reuniones" && (selData.eventos || []).length > 0 && <span className="nub-tab__n">{(selData.eventos || []).length}</span>}
               </button>
             ))}
@@ -5387,6 +5408,47 @@ function AdminPortal({ session, onLogout }) {
             </Card>
           )}
           </>)}
+
+          {fTab === "contactos" && (() => {
+            const contactos = selData.involucrados || [];
+            const rolInfo = { sponsor: ["Sponsor", "blue"], key_user: ["Key user", "green"], desarrollador: ["Desarrollo / sistemas", "gray"], otro: ["Otro", "gray"] };
+            const conMail = contactos.filter((p) => (p.email || "").trim());
+            return (
+              <Card>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+                  <div>
+                    <h3 style={{ fontSize: 15, fontWeight: 600, color: T.n900, margin: 0 }}>Contactos del cliente</h3>
+                    <p style={{ fontSize: 12.5, color: T.n400, margin: "2px 0 0" }}>Los carga el cliente en el relevamiento y en los datos de la empresa. Son los que se invitan a las reuniones y reciben los recordatorios.</p>
+                  </div>
+                  {conMail.length > 0 && <BtnCopiar label="Copiar todos los mails" texto={() => conMail.map((p) => p.email).join(", ")} />}
+                </div>
+                {contactos.length === 0
+                  ? <Badge tone="amber">Todavía no hay contactos — se completan en el relevamiento</Badge>
+                  : (
+                    <div className="nub-tabla-wrap">
+                      <table className="nub-tabla" style={{ minWidth: 640 }}>
+                        <thead><tr><th>Nombre</th><th>Cargo</th><th>Rol</th><th>Email</th><th>Teléfono</th><th /></tr></thead>
+                        <tbody>
+                          {contactos.map((p) => {
+                            const [rolLbl, rolTone] = rolInfo[p.rol] || rolInfo.otro;
+                            return (
+                              <tr key={p.id}>
+                                <td><b style={{ color: T.n900 }}>{p.nombre}</b></td>
+                                <td style={{ color: T.n600 }}>{p.cargo || "—"}</td>
+                                <td><Badge tone={rolTone}>{rolLbl}</Badge></td>
+                                <td>{p.email ? <a href={"mailto:" + p.email} style={{ color: T.primary, textDecoration: "none" }}>{p.email}</a> : "—"}</td>
+                                <td style={{ color: T.n600 }}>{p.telefono || "—"}</td>
+                                <td style={{ textAlign: "right" }}><BtnCopiar label="Copiar" texto={() => [p.nombre, p.cargo, p.email, p.telefono].filter(Boolean).join(" · ")} /></td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+              </Card>
+            );
+          })()}
 
           {fTab === "integracion" && (<>
           <Card style={{ marginBottom: 16 }}>
